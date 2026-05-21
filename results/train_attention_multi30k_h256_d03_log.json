@@ -1,0 +1,30 @@
+{
+  "train_loss": [
+    5.282497230996477,
+    4.351623448919742,
+    3.7254126312884877,
+    3.2097234446951686,
+    2.7552215336485113
+  ],
+  "valid_loss": [
+    5.482398793101311,
+    5.043365448713303,
+    4.90763820707798,
+    4.849459499120712,
+    4.9019496738910675
+  ],
+  "config": {
+    "run_name": "h256_d03",
+    "dataset": "Multi30K subset",
+    "train_limit": 3000,
+    "valid_limit": 500,
+    "model": "Seq2Seq with Bahdanau Attention",
+    "embedding_dim": 128,
+    "hidden_dim": 256,
+    "dropout": 0.3,
+    "batch_size": 16,
+    "epochs": 5,
+    "learning_rate": 0.001,
+    "teacher_forcing_ratio": 0.5
+  }
+}
