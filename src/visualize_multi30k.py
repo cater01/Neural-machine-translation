@@ -20,9 +20,9 @@ def plot_multi30k_loss():
     logs = [
         ("Baseline", "results/train_multi30k_log.json"),
         ("Attention H256-D0.2", "results/train_attention_multi30k_log.json"),
-        ("Attention H128-D0.2", "results/train_attention_multi30k_h128_d02_log.json"),
-        ("Attention H256-D0.1", "results/train_attention_multi30k_h256_d01_log.json"),
-        ("Attention H256-D0.3", "results/train_attention_multi30k_h256_d03_log.json"),
+        ("Attention H128-D0.2", "results/train_attention_multi30k_h128_d02_full_log.json"),
+        ("Attention H256-D0.1", "results/train_attention_multi30k_h256_d01_full_log.json"),
+        ("Attention H256-D0.3", "results/train_attention_multi30k_h256_d03_full_log.json"),
     ]
 
     output_path = Path("results/figures/multi30k_loss_curve.png")

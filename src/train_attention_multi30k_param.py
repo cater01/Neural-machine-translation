@@ -115,7 +115,7 @@ def main():
         "valid_loss": [],
         "config": {
             "run_name": args.run_name,
-            "dataset": "Multi30K subset",
+            "dataset": "Multi30K full",
             "train_limit": args.train_limit,
             "valid_limit": args.valid_limit,
             "model": "Seq2Seq with Bahdanau Attention",
