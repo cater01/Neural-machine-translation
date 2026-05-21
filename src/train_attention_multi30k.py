@@ -1,3 +1,4 @@
+import argparse
 import json
 from pathlib import Path
 
@@ -103,6 +104,11 @@ def evaluate_loss(model, dataloader, criterion, device):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--train_limit", type=int, default=0)
+    parser.add_argument("--valid_limit", type=int, default=0)
+    args = parser.parse_args()
+
     # ========== 1. 基本配置 ==========
     train_path = "data/multi30k/train.tsv"
     valid_path = "data/multi30k/valid.tsv"
@@ -131,9 +137,11 @@ def main():
     # ========== 2. 读取数据 ==========
     train_pairs = read_tsv_parallel(train_path)
     valid_pairs = read_tsv_parallel(valid_path)
-    # CPU 上先用子集验证流程，确认没问题后再注释掉这两行
-    train_pairs = train_pairs[:3000]
-    valid_pairs = valid_pairs[:500]
+
+    if args.train_limit > 0:
+        train_pairs = train_pairs[:args.train_limit]
+    if args.valid_limit > 0:
+        valid_pairs = valid_pairs[:args.valid_limit]
 
     print("训练集样本数:", len(train_pairs))
     print("验证集样本数:", len(valid_pairs))
@@ -216,6 +224,8 @@ def main():
             "learning_rate": learning_rate,
             "num_epochs": num_epochs,
             "teacher_forcing_ratio": teacher_forcing_ratio,
+            "train_limit": args.train_limit,
+            "valid_limit": args.valid_limit,
         },
     }
 

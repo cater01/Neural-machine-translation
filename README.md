@@ -28,10 +28,19 @@ The prepared Multi30K files are stored in `data/multi30k/`:
 Training uses `train.tsv`, validation uses `valid.tsv`, and evaluation uses
 `test.tsv`.
 
+By default, the training scripts use the full `train.tsv` and `valid.tsv`
+files. For a quick subset run, pass `--train_limit 3000 --valid_limit 500`.
+
 ## Train Baseline Seq2Seq
 
 ```powershell
 python -m src.train_multi30k
+```
+
+Quick subset run:
+
+```powershell
+python -m src.train_multi30k --train_limit 3000 --valid_limit 500
 ```
 
 This writes:
@@ -44,6 +53,12 @@ This writes:
 
 ```powershell
 python -m src.train_attention_multi30k
+```
+
+Quick subset run:
+
+```powershell
+python -m src.train_attention_multi30k --train_limit 3000 --valid_limit 500
 ```
 
 This writes:
@@ -61,6 +76,8 @@ python -m src.train_attention_multi30k_param --run_name h128_d02 --hidden_dim 12
 python -m src.train_attention_multi30k_param --run_name h256_d01 --hidden_dim 256 --dropout 0.1
 python -m src.train_attention_multi30k_param --run_name h256_d03 --hidden_dim 256 --dropout 0.3
 ```
+
+To run the same experiments on a subset, add `--train_limit 3000 --valid_limit 500`.
 
 The run name controls checkpoint, log, and vocabulary output names under
 `results/`.
