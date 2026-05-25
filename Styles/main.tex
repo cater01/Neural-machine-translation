@@ -1,0 +1,322 @@
+\documentclass{article}
+
+\IfFileExists{Styles/neurips_2025.sty}{%
+  \usepackage[preprint,nonatbib]{Styles/neurips_2025}%
+}{%
+  \usepackage[preprint,nonatbib]{neurips_2025}%
+}
+\usepackage[UTF8,scheme=plain]{ctex}
+\usepackage{graphicx}
+\graphicspath{{}{../}}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage{xcolor}
+
+\makeatletter
+\renewcommand{\@noticestring}{神经网络机器翻译课程实验报告}
+\renewenvironment{abstract}%
+{%
+  \vskip 0.075in%
+  \centerline{\large\bf 摘要}%
+  \vspace{0.5ex}%
+  \begin{quote}%
+}
+{%
+  \par%
+  \end{quote}%
+  \vskip 1ex%
+}
+\makeatother
+
+\captionsetup{font=small}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\specialtoken}[1]{\texttt{\textless #1\textgreater}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{基于 Seq2Seq 与注意力机制的神经网络机器翻译实验报告}
+
+\author{%
+  神经网络机器翻译课程作业\\
+  \texttt{Multi30K English-German Neural Machine Translation}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+本实验围绕神经网络机器翻译任务展开，基于 PyTorch 在 Multi30K 英德数据集上实现并比较了基础 Seq2Seq 模型和带 Bahdanau Attention 的 Seq2Seq 模型。项目完成了平行语料读取、词表构建、句子编码、批量 padding、模型训练、验证、测试集解码、BLEU 评价以及结果可视化等流程。实验结果显示，在相同主要配置下，加入 Attention 后测试集 BLEU 从 baseline 的 16.0002 提高到 25.2971；在 Attention 模型上使用 beam size 为 3 的 Beam Search 时，BLEU 进一步达到 26.9628。验证损失曲线也表明 Attention 模型整体低于基础 Seq2Seq，但部分 Attention 配置在后期验证损失回升，说明训练后期可能出现一定过拟合。翻译样例和 attention heatmap 显示模型能够学习到一部分词语对应关系，但仍存在重复生成、漏译和词义选择错误等问题。
+\end{abstract}
+
+\section{引言}
+
+机器翻译是自然语言处理中的典型序列到序列任务，其目标是将一种语言的句子自动转换为另一种语言的句子。对于英德翻译这样的任务，输入句子和输出句子长度通常不同，词序也可能发生变化，因此需要模型既能理解源语言序列，又能逐步生成目标语言序列。
+
+Encoder-Decoder 结构为这类问题提供了直接的建模方式。Encoder 将源语言句子编码为隐藏状态，Decoder 根据隐藏状态和已经生成的目标词逐步预测下一个词。基础 Seq2Seq 模型可以完成端到端翻译，但它主要依赖 Encoder 的最后 hidden state 表示整句信息，当句子较长或结构较复杂时，信息压缩压力较大。Attention 机制在 Decoder 每一步生成时重新利用所有 encoder outputs，使模型能够根据当前生成状态关注源句子的不同位置。
+
+本实验通过实现基础 Seq2Seq 和带 Attention 的 Seq2Seq，完整走通 Multi30K 数据集上的训练、验证、测试和可视化流程。报告重点说明项目中的真实代码结构、模型设计、实验设置和已有结果，并基于结果对模型表现进行分析。
+
+\section{方法设计}
+
+\subsection{数据预处理}
+
+项目使用 Multi30K 英德平行语料，训练、验证和测试数据均以平行句对形式读取。每条样本包含一个英语源句和一个德语目标句，中间用制表符分隔。数据读取函数会逐行解析样本，并在遇到格式不符合要求的行时给出错误提示。
+
+分词由 \code{Vocab.tokenize} 完成，采用按空格切分的简单 token 处理方式。词表由训练集构建，\code{build\_vocabs\_from\_pairs} 分别收集源语言和目标语言训练句子，并通过 \code{Vocab.build\_from\_sentences} 统计 token。词表中包含四个特殊符号：\specialtoken{pad}、\specialtoken{sos}、\specialtoken{eos} 和 \specialtoken{unk}。目标语言句子在 \code{TranslationDataset} 取样时加入 \specialtoken{sos} 和 \specialtoken{eos}，源语言句子没有额外加入起止符。
+
+句子通过 \code{Vocab.encode} 转换为 token id，词表中不存在的词会映射为 \specialtoken{unk}。batch 构建由 \code{build\_dataloader} 和 \code{build\_collate\_fn} 完成，不同长度的句子通过 \code{pad\_sequences} padding 到同一长度，同时返回 \code{src\_lengths} 和 \code{trg\_lengths}。当前模型前向传播中没有显式使用 lengths 做 packed sequence，主要依赖 padding 和损失函数中的 ignore index 处理填充位置。
+
+\subsection{基础 Seq2Seq 模型}
+
+基础模型主要包括 \code{Encoder}、\code{Decoder} 和 \code{Seq2Seq} 三个类。\code{Encoder} 包含 embedding 层、单层 GRU 和 dropout。输入源语言 token id 后，embedding 层将离散 token 转换为连续向量，GRU 按时间步读取源句子，输出所有时间步的 \code{outputs} 和最后的 \code{hidden}。
+
+\code{Decoder} 也包含 embedding、单层 GRU、dropout 和线性输出层。Decoder 每一步接收上一个目标 token 和当前 hidden state，经过 GRU 后由 \code{fc\_out} 映射到目标词表大小，得到下一个 token 的预测分布。
+
+\code{Seq2Seq} 负责连接 Encoder 和 Decoder。训练时，Decoder 的第一步输入为目标句子的 \specialtoken{sos}。之后模型从 $t=1$ 开始逐步预测目标 token，并根据 teacher forcing ratio 决定下一步输入是真实目标 token 还是模型当前预测的 top-1 token。项目中基础模型使用 GRU hidden state 在 Encoder 和 Decoder 之间传递，Decoder 逐步生成目标语言单词。
+
+\subsection{Attention 模型}
+
+Attention 相关实现由 \code{BahdanauAttention}、\code{AttentionDecoder} 和 \code{AttentionSeq2Seq} 完成。项目实现的是 additive attention，而不是 Transformer self-attention。
+
+\code{BahdanauAttention} 在每个解码步接收当前 decoder hidden state 和全部 encoder outputs。它先将 decoder hidden state 复制到源句子长度维度，然后与每个源位置的 encoder output 拼接，经过线性层和 \code{tanh} 得到 energy，再通过另一个线性层得到每个源位置的 attention score。最后使用 \code{softmax} 得到 attention weights。
+
+\code{AttentionDecoder} 在普通 Decoder 的基础上增加了 context vector。具体来说，attention weights 与 encoder outputs 做 batch matrix multiplication，得到当前解码步的 context。随后模型将当前输入 token 的 embedding 与 context 拼接后输入 GRU，再将 GRU 输出、context 和 embedding 拼接，经 \code{fc\_out} 预测目标词。相比基础 Seq2Seq，Attention 模型每一步都可以重新查看源句子的不同位置，因此有助于缓解只依赖最后 hidden state 带来的信息压缩问题。
+
+\subsection{训练目标与优化方法}
+
+训练目标是最小化目标序列预测误差。训练过程使用 \code{nn.CrossEntropyLoss} 计算损失，并通过 \code{ignore\_index=trg\_pad\_id} 忽略目标序列中的 padding 位置。由于目标句子的第 0 个位置是 \specialtoken{sos}，\code{calculate\_loss} 会跳过该位置，只对后续 token 计算交叉熵。
+
+优化器为 Adam，学习率为 0.001。训练中使用 teacher forcing，默认比例为 0.5；验证时 teacher forcing ratio 设为 0.0。模型 embedding 后使用 dropout，基础实验和主 Attention 实验的 dropout 均为 0.2。训练时还使用 \code{clip\_grad\_norm\_} 将梯度范数裁剪到 1.0，以降低 RNN/GRU 训练中梯度过大的风险。
+
+\section{代码实现说明}
+
+\subsection{项目代码结构}
+
+项目代码按功能划分比较清晰，主要包括以下几类模块：
+
+\begin{itemize}
+  \item 数据处理模块：负责读取 Multi30K 平行语料、构建 \code{TranslationDataset}、对不同长度句子进行 padding，并创建 DataLoader。
+  \item 词表模块：实现 \code{Vocab}，负责分词、词表构建、编码、解码以及词表保存加载。
+  \item 模型模块：实现 \code{Encoder}、\code{Decoder}、\code{Seq2Seq}、\code{AttentionDecoder} 和 \code{AttentionSeq2Seq}。
+  \item Attention 模块：实现 \code{BahdanauAttention}，为 Decoder 每一步提供源句子位置权重。
+  \item 训练模块：分别训练基础 Seq2Seq baseline、默认 Attention 模型，以及不同 hidden size 和 dropout 的 Attention 参数实验。
+  \item 解码与评估模块：加载已训练模型，支持 Greedy Decoding 和 Beam Search，并在测试集上计算 BLEU。
+  \item 可视化与演示模块：生成 loss 曲线、attention heatmap、解码方式对比图，并通过 Notebook 展示实验流程和样例。
+\end{itemize}
+
+\subsection{数据处理实现}
+
+数据读取首先通过 \code{read\_tsv\_parallel} 得到 \code{(src\_sentence, trg\_sentence)} 形式的句子对。训练过程只使用训练集构建词表，避免验证集和测试集信息进入训练阶段。根据已有词表统计，默认 baseline 和默认 Attention 实验的源语言词表大小均为 10214，目标语言词表大小均为 18726，\code{min\_freq} 为 1。
+
+\code{TranslationDataset} 在取样时将源句子编码为源 token id 序列，将目标句子编码为带 \specialtoken{sos} 和 \specialtoken{eos} 的目标 token id 序列。DataLoader 使用自定义 \code{collate\_fn}，在 batch 内对源序列和目标序列分别 padding，并返回张量字典，键包括 \code{src}、\code{trg}、\code{src\_lengths} 和 \code{trg\_lengths}。
+
+\subsection{模型实现}
+
+基础 \code{Encoder} 和 \code{Decoder} 均使用单层 GRU。Encoder 的输出 \code{outputs} 保留了每个源位置的隐藏表示，\code{hidden} 表示最后时间步的隐藏状态。基础 \code{Seq2Seq} 中，Decoder 主要使用这个 \code{hidden} 作为初始状态逐步生成目标序列。
+
+Attention 版本复用了同一个 \code{Encoder}。不同之处在于 \code{AttentionDecoder} 每一步都会调用 \code{BahdanauAttention}，利用当前 hidden state 和 encoder outputs 计算源位置权重，再生成 context vector。模型前向传播返回两个结果：预测张量 \code{outputs} 和 attention 权重张量 \code{attentions}。后者被用于可视化 heatmap。
+
+\subsection{训练与验证流程实现}
+
+训练流程在 \code{train\_one\_epoch} 中实现。每个 batch 先移动到当前 device，然后执行前向传播、计算 loss、反向传播、梯度裁剪和 Adam 参数更新。每个 epoch 后，脚本调用 \code{evaluate\_loss} 在验证集上计算平均 loss。验证阶段使用 \code{model.eval()} 和 \code{torch.no\_grad()}，并将 teacher forcing ratio 设为 0.0。
+
+训练过程会保存验证 loss 最低的模型参数。基础模型、默认 Attention 模型和参数实验模型分别保存对应的最优版本，后续评估和解码都基于这些最优模型完成。
+
+\subsection{结果保存与可视化实现}
+
+训练日志记录 \code{train\_loss}、\code{valid\_loss} 和主要配置。测试集翻译结果记录模型类型、解码方式、BLEU，以及每条样本的源句子、参考翻译和模型输出。
+
+结果汇总脚本读取各实验的 BLEU，并整理出主实验和参数实验对比表。可视化脚本根据训练日志生成验证损失曲线，根据默认 Attention 模型生成 attention heatmap，并比较 Greedy 与 Beam Search 的 BLEU。
+
+\section{实验设置}
+
+\subsection{数据集}
+
+实验数据集为 Multi30K En-De。根据项目中的数据统计，训练集包含 29000 条句对，验证集包含 1014 条句对，测试集包含 1000 条句对。当前最终结果均基于完整训练集和完整验证集得到。
+
+\subsection{模型配置}
+
+表 \ref{tab:train-config} 和表 \ref{tab:model-config} 汇总了代码和日志中明确记录的主要配置。基础 Seq2Seq 和默认 Attention 实验使用相同的训练设置；参数实验只改变 Attention 模型的 hidden 维度或 dropout。
+
+\begin{table}[H]
+  \centering
+  \caption{固定训练配置}
+  \label{tab:train-config}
+  \small
+  \begin{tabularx}{0.82\linewidth}{lY}
+    \toprule
+    配置项 & 取值 \\
+    \midrule
+    batch size & 16 \\
+    embedding dim & 128 \\
+    epoch & 5 \\
+    learning rate & 0.001 \\
+    optimizer & Adam \\
+    loss function & CrossEntropyLoss，忽略目标序列中的 \specialtoken{pad} 位置 \\
+    teacher forcing ratio & 训练时为 0.5，验证时为 0.0 \\
+    梯度裁剪 & 最大范数为 1.0 \\
+    模型保存策略 & 保存验证 loss 最低的模型参数 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{模型与参数实验配置}
+  \label{tab:model-config}
+  \small
+  \begin{tabularx}{\linewidth}{lYccc}
+    \toprule
+    实验 & 模型 & hidden dim & dropout & 解码方式 \\
+    \midrule
+    Baseline & Seq2Seq without Attention & 256 & 0.2 & Greedy \\
+    Attention & Seq2Seq with Bahdanau Attention & 256 & 0.2 & Greedy \\
+    Attention + Beam & Seq2Seq with Bahdanau Attention & 256 & 0.2 & Beam Search, beam=3 \\
+    H128-D0.2 & Seq2Seq with Bahdanau Attention & 128 & 0.2 & Greedy \\
+    H256-D0.1 & Seq2Seq with Bahdanau Attention & 256 & 0.1 & Greedy \\
+    H256-D0.3 & Seq2Seq with Bahdanau Attention & 256 & 0.3 & Greedy \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+训练脚本中的 device 设置为 \code{cuda} if available，否则使用 \code{cpu}。因此是否使用 GPU 取决于运行环境。演示 Notebook 的环境检查显示当时 CUDA 可用；但训练日志本身未单独保存实际训练时的 device。
+
+\subsection{评价指标}
+
+项目中明确使用的指标包括训练损失、验证损失和测试集 BLEU。训练/验证损失来自交叉熵平均值，BLEU 由 sacrebleu 在测试集上计算，并在最终结果表中汇总。项目中没有在最终结果中记录 token accuracy、perplexity 等指标，因此本报告不对这些指标进行讨论。
+
+\section{Demo Notebook 说明}
+
+Demo Notebook 是项目的演示材料，用于集中展示实验流程和结果，不是单独的论文内容。Notebook 中包含环境检查、Multi30K 数据样例查看、结果汇总表、主实验结果展示、参数实验展示、loss 曲线、Greedy 与 Beam Search 解码 BLEU 对比、attention heatmap 以及翻译样例对比。
+
+Notebook 展示了三类图表：验证损失曲线、解码方式 BLEU 对比图和 attention heatmap。翻译样例覆盖 baseline、Attention greedy 和 Attention beam search 三种输出。报告中的结果分析以项目最终结果汇总为准；本次检查未发现 Notebook 展示内容与最终结果表的主要指标相冲突。
+
+\section{实验结果}
+
+\subsection{结果表格}
+
+表 \ref{tab:bleu} 整理自项目已有的最终结果汇总。其中最优 BLEU 为 Attention + Beam Search 的 26.9628。
+
+\begin{table}[H]
+  \centering
+  \caption{Multi30K 测试集 BLEU 结果}
+  \label{tab:bleu}
+  \small
+  \begin{tabularx}{\linewidth}{llYccYc}
+    \toprule
+    类别 & 实验 & 模型 & hidden & dropout & 解码方式 & BLEU \\
+    \midrule
+    主实验 & Baseline & Seq2Seq without Attention & 256 & 0.2 & Greedy & 16.0002 \\
+    主实验 & Attention & Seq2Seq with Attention & 256 & 0.2 & Greedy & 25.2971 \\
+    主实验 & Attention + Beam & Seq2Seq with Attention & 256 & 0.2 & Beam Search, beam=3 & \textbf{26.9628} \\
+    参数实验 & H128-D0.2 & Seq2Seq with Attention & 128 & 0.2 & Greedy & 24.0372 \\
+    参数实验 & H256-D0.2 & Seq2Seq with Attention & 256 & 0.2 & Greedy & 25.2971 \\
+    参数实验 & H256-D0.1 & Seq2Seq with Attention & 256 & 0.1 & Greedy & 25.1699 \\
+    参数实验 & H256-D0.3 & Seq2Seq with Attention & 256 & 0.3 & Greedy & 24.4356 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+从主实验可以看到，Attention greedy 的 BLEU 高于基础 Seq2Seq baseline；在相同 Attention 模型上，Beam Search 的 BLEU 又高于 Greedy。参数实验中，hidden dim 从 128 增加到 256 后 BLEU 提高；在 hidden dim 为 256 时，dropout 为 0.2 的结果略高于 0.1 和 0.3，但差距不大。
+
+\subsection{损失曲线}
+
+图 \ref{fig:loss} 展示了 baseline 和多个 Attention 配置的验证损失变化。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{results/figures/multi30k_loss_curve.png}
+  \caption{Multi30K 验证集 loss 曲线}
+  \label{fig:loss}
+\end{figure}
+
+基础 Seq2Seq 的验证损失从 4.9233 下降到 4.4847，整体下降但始终高于 Attention 模型。默认 Attention H256-D0.2 的验证损失从 3.9454 下降到第 3 个 epoch 的 3.7511，之后回升到 3.9309。H256-D0.1 和 H256-D0.3 也有类似现象，即前期验证损失下降，后期略有回升。H128-D0.2 的验证损失下降较平稳，最低值出现在第 4 个 epoch，为 3.8395。结合训练损失持续下降的日志，Attention 模型后期验证损失回升可能反映出一定过拟合。
+
+\subsection{解码方式对比}
+
+图 \ref{fig:decoding} 比较了默认 Attention 模型在 Greedy 和 Beam Search 下的 BLEU。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\linewidth]{results/figures/multi30k_decoding_bleu.png}
+  \caption{Attention 模型不同解码方式的 BLEU 对比}
+  \label{fig:decoding}
+\end{figure}
+
+Greedy Decoding 每一步只选择当前概率最高的 token，BLEU 为 25.2971。Beam Search 保留多个候选序列，beam size 为 3 时 BLEU 为 26.9628。这个结果说明在当前模型和数据上，扩大搜索范围能够减少一部分局部选择带来的错误，但提升幅度相对有限。
+
+\subsection{Attention 可视化}
+
+图 \ref{fig:attention} 展示了一个翻译样例中的 attention 权重。可视化使用的源句子是 ``a girl in karate uniform breaking a stick with a front kick .''，模型输出为 ``ein mädchen in kompletter kleidung , einem stock mit einem einem vor einem .''。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{results/figures/multi30k_attention_heatmap.png}
+  \caption{Attention heatmap：源语言词与生成目标词之间的软对齐}
+  \label{fig:attention}
+\end{figure}
+
+heatmap 的横轴为源语言 token，纵轴为模型生成的目标语言 token，颜色表示 attention weight。图中可以看到部分较合理的关注位置，例如生成 ``mädchen'' 时主要关注源句中的 ``girl''，生成 ``stock'' 附近时关注 ``stick'' 一带，生成后半部分时权重逐渐移动到 ``front''、``kick'' 和句末标点附近。不过该样例的翻译并不完全准确，出现了 ``einem'' 重复和语义不完整的问题，因此 attention 对齐只能说明模型学到了一部分对应关系，不能说明翻译已经完全正确。
+
+\subsection{翻译示例}
+
+表 \ref{tab:examples} 选取了 Notebook 中展示的前三条翻译样例，用于对比 baseline、Attention greedy 和 Attention beam search 的输出差异。
+
+\begin{table}[H]
+  \centering
+  \caption{翻译样例对比}
+  \label{tab:examples}
+  \scriptsize
+  \begin{tabularx}{\linewidth}{p{0.12\linewidth}Y}
+    \toprule
+    项目 & 内容 \\
+    \midrule
+    源句 1 & a man in an orange hat starring at something . \\
+    参考翻译 & ein mann mit einem orangefarbenen hut , der etwas anstarrt . \\
+    Baseline & ein mann in einem orangefarbenen hut schaut etwas . \\
+    Attention & ein mann mit orangefarbener kopfbedeckung hut etwas etwas . \\
+    Attention + Beam & ein mann mit orangefarbener hut hut etwas etwas . \\
+    \midrule
+    源句 2 & a boston terrier is running on lush green grass in front of a white fence . \\
+    参考翻译 & ein boston terrier läuft über saftig-grünes gras vor einem weißen zaun . \\
+    Baseline & ein zotteliger mit einem weißen und einem weißen hund auf einem rennen . \\
+    Attention & ein dunkelhäutiges mit grünem grünen gras vor einem weißen zaun vor einem weißen zaun . \\
+    Attention + Beam & ein dunkelhäutiger mann läuft barfuß vor einem weißen zaun vor einem weißen zaun . \\
+    \midrule
+    源句 3 & a girl in karate uniform breaking a stick with a front kick . \\
+    参考翻译 & ein mädchen in einem karateanzug bricht ein brett mit einem tritt . \\
+    Baseline & ein mädchen in einem kleidung springt mit einem mädchen in einem schwimmbecken . \\
+    Attention & ein mädchen in kompletter kleidung , einem stock mit einem einem vor einem . \\
+    Attention + Beam & ein mädchen in kompletter kleidung , einem stock mit einem einem vor einem \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+这些样例能反映出模型的优点和不足。第一句中 baseline 能表达 ``man'' 和 ``orange hat'' 的大致意思，但句法较简单；Attention 版本保留了橙色帽子的相关信息，却出现重复词。第二句中 Attention 模型能较好覆盖 ``grass'' 和 ``white fence''，但错误生成了与源句无关的 ``mann''、``barfuß'' 等内容，并重复了 ``vor einem weißen zaun''。第三句中 Attention 模型关注到 ``girl'' 和 ``stick''，但没有正确表达 ``karate uniform'' 和 ``front kick'' 的完整含义。这说明模型已经具备一定短语翻译能力，但对细节、长依赖和低频词仍不稳定。
+
+\section{结果分析}
+
+从 BLEU 和验证损失两方面看，Attention 模型整体优于基础 Seq2Seq。基础 Seq2Seq 只将源句编码到最后 hidden state 中，Decoder 在生成时缺少对源句各位置的直接访问；Attention 模型每一步利用 encoder outputs 计算 context vector，因此在测试集 BLEU 上有明显提高。
+
+不过，Attention 并没有完全解决翻译质量问题。翻译样例中仍能看到重复生成、漏译、词义错误和语法不自然等现象。例如第二个样例中 ``white fence'' 被重复生成，第三个样例中 ``front kick'' 没有被准确翻译。这些问题可能与模型结构较基础、分词方式简单、训练 epoch 只有 5 轮以及 Multi30K 数据规模有限有关。
+
+从 loss 曲线看，baseline 的验证损失持续下降，但下降后仍保持在较高水平。默认 Attention 和 H256-D0.1/H256-D0.3 的训练损失持续下降，而验证损失在第 2 或第 3 个 epoch 后回升，说明模型后期可能开始更多拟合训练集。H128-D0.2 的验证损失更平稳，但 BLEU 低于 H256-D0.2，说明较小 hidden size 的表达能力可能不足。
+
+解码方式方面，Beam Search 相比 Greedy 带来了 BLEU 提升，但从样例看它并不一定让每个句子都更自然，有时仍会重复或选择不合适的词。因此，解码策略可以改善整体指标，但模型本身的表示能力和训练质量仍然是翻译效果的基础。
+
+\section{总结}
+
+本实验完成了一个较完整的神经网络机器翻译流程：读取 Multi30K 平行语料，构建词表，将句子转为 token id，使用 DataLoader 组成 batch，训练基础 Seq2Seq 和带 Bahdanau Attention 的 Seq2Seq，并在测试集上进行 Greedy 和 Beam Search 解码。项目还记录了训练日志、最优模型、BLEU 汇总、翻译样例、loss 曲线和 attention heatmap，便于复现实验现象和分析模型行为。
+
+实验结果表明，Attention 机制能够明显改善基础 Seq2Seq 在 Multi30K 英德翻译任务上的效果；Beam Search 在当前结果中进一步提升了 BLEU。与此同时，翻译样例也显示模型仍然存在重复、漏译和词义选择错误，部分 Attention 配置在训练后期出现验证损失回升。后续可以尝试更细致的 tokenizer、更系统的超参数搜索、更长训练轮数，或进一步实现 Transformer 等结构来提升翻译质量。
+
+\section*{信息完整性说明}
+
+本报告未添加文献列表，也未使用文献引用命令。报告中的实验数字来自项目已有的最终结果汇总、训练日志和翻译输出。项目中没有在最终结果中记录 token accuracy、perplexity 等指标，因此未写入实验结果。训练脚本会根据环境自动选择 GPU 或 CPU，但训练日志没有单独记录实际训练设备；Notebook 的环境检查显示演示时 CUDA 可用。本报告没有使用旧实验结果作为最终实验依据。
+
+\end{document}
